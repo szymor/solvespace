@@ -588,7 +588,7 @@ void GraphicsWindow::AddSplinePoint(hRequest hr, Point2d near, Vector v) {
     SS.GenerateAll(SolveSpaceUI::Generate::REGEN);
 
     Entity *e = SK.GetEntity(he);
-    for(int i = MAX_POINTS_IN_ENTITY; i > addAfterPoint + 1; i--) {
+    for(int i = MAX_POINTS_IN_ENTITY - 1; i > addAfterPoint + 1; i--) {
         Entity *p0 = SK.entity.FindByIdNoOops(e->point[i]);
         if(p0 == NULL) continue;
         Entity *p1 = SK.GetEntity(e->point[i - 1]);

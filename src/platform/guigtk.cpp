@@ -10,6 +10,7 @@
 #include <json-c/json_util.h>
 #include <glibmm/convert.h>
 #include <glibmm/main.h>
+#include <glib-unix.h>
 #include <gtkmm/box.h>
 #include <gtkmm/checkmenuitem.h>
 #include <gtkmm/cssprovider.h>
@@ -1893,4 +1894,19 @@ void ClearGui() {
 }
 
 }
+
+#if defined(HAVE_MCP)
+std::shared_ptr<void> Mcp::WatchFile(int fd, bool forWriting, std::function<void()> onReady) {
+    typedef std::function<void()> Callback;
+    auto call = [](gint, GIOCondition, gpointer data) -> gboolean {
+        (*(Callback *)data)();
+        return G_SOURCE_CONTINUE;
+    };
+    auto destroy = [](gpointer data) { delete (Callback *)data; };
+    guint id = g_unix_fd_add_full(G_PRIORITY_DEFAULT, fd, forWriting ? G_IO_OUT : G_IO_IN,
+                                  call, new Callback(std::move(onReady)), destroy);
+    return std::shared_ptr<void>(nullptr, [id](void *) { g_source_remove(id); });
+}
+#endif
+
 }

@@ -429,7 +429,7 @@ int StepFileWriter::ExportCurveLoop(SBezierLoop *loop, bool inner) {
             thisFinish = lastFinish;
         }
 
-        bool flip_edge;
+        bool flip_edge = false;
         if (!HasEdgeCurveAnAlias(id, prevFinish, thisFinish, InsertCurve(curveId), &flip_edge)) {
             fprintf(f, "#%d=EDGE_CURVE('',#%d,#%d,#%d,%s);\n",
                 id, prevFinish, thisFinish, InsertCurve(curveId), ".T.");

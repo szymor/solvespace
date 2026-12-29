@@ -13,10 +13,13 @@ import json
 import os
 import re
 import shutil
+import signal
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import zlib
@@ -30,6 +33,7 @@ import solvespace_mcp as ss  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
 work = None
+program = None
 start_program = None
 crash = None
 
@@ -477,6 +481,100 @@ def click_line(label):
     return ss.panel(re.search(r"\{(\d+:[^}]*)\}", line).group(1))
 
 
+def test_stuck_clients():
+    """Clients that don't finish what they send must not hold up anything."""
+    def connect(data):
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(ss.socket_path())
+        s.sendall(data)
+        return s
+    new()
+    stuck = [connect(b"descr") for i in range(20)]
+    start = time.time()
+    for i in range(3):
+        ss.describe()
+    assert time.time() - start < 0.8, time.time() - start
+    # The latest ones can still finish; the oldest were dropped.
+    stuck[-1].sendall(b"ibe\n")
+    assert b'"ok":true' in stuck[-1].recv(65536)
+    stuck[0].settimeout(5)
+    assert stuck[0].recv(1) == b""
+    # One that leaves without reading the reply
+    connect(b"describe\n").close()
+    # A reply that is too long to send at once
+    slow = connect(b"command\tname=" + b"x" * 900000 + b"\n")
+    time.sleep(0.3)
+    ss.describe()
+    reply = b""
+    while chunk := slow.recv(65536):
+        reply += chunk
+    assert len(reply) > 900000 and json.loads(reply)["ok"] is False
+
+
+def test_slow_requests():
+    """As for a model that takes long to regenerate"""
+    new()
+    fails("isn't working on anything", ss.wait)
+    ss.TIME_LIMIT = 0.3
+    program.send_signal(signal.SIGSTOP)
+    reply = ss.add("line", [[0, 0], [10, 0]])
+    assert "still working on 'add'" in reply["still_working"]
+    fails("not done.*still working on 'add'", ss.command, "undo")
+    assert "still_working" in ss.wait()
+    threading.Timer(0.2, program.send_signal, [signal.SIGCONT]).start()
+    ss.TIME_LIMIT = 10
+    assert created(ss.wait(), "r")
+    assert len(entities("line")) == 1
+
+    ss.TIME_LIMIT = 0.3
+    program.send_signal(signal.SIGSTOP)
+    assert "still_working" in ss.render()
+    program.send_signal(signal.SIGCONT)
+    ss.TIME_LIMIT = 10
+    assert ss.wait().data.startswith(b"\x89PNG")
+
+    # It might also crash meanwhile.
+    ss.TIME_LIMIT = 0.3
+    program.send_signal(signal.SIGSTOP)
+    assert "still_working" in ss.describe()
+    crash()
+    fails("exited or crashed", ss.wait)
+    fails("not reachable", ss.describe)
+
+
+def test_command_with_ids():
+    new()
+    ss.add("line", [[0, 0], [10, 1]])
+    ss.add("circle", [[30, 0]], radius=5)
+    line, circle = entities("line")[0]["id"], entities("circle")[0]["id"]
+    ss.select([circle])  # as if by the user
+    assert created(ss.command("horizontal", [line]), "c")
+    fails("no entity|There is no", ss.command, "horizontal", ["e999"])
+    assert "CIRCLE" in ss.panel(ids=[circle])["panel"]
+    assert "LINE SEGMENT" in ss.panel(ids=[line])["panel"]
+    ss.panel(ids=[])
+    assert ss.describe()["selection"] == []
+    ss.add("spline", [[0, 20], [10, 30], [20, 30], [30, 20]])
+    ss.add("spline_point", [[15, 28]], ids=[entities("spline")[0]["id"]])
+    assert len(entities("spline")[0]["points"]) == 5
+
+
+def test_no_redraw_between():
+    """Requests can come faster than the window is drawn."""
+    new()
+    ss.add("rectangle", [[0, 0], [10, 10]])
+    lines = entities("line")
+    width = dimension([lines[0]["id"]], 10)
+    dimension([lines[1]["id"]], 10)
+    ss.command("extrude")
+    side = next(e for e in entities("line")
+                if abs(at(e["points"][0])[2] - at(e["points"][1])[2]) > 1e-6)
+    dimension([side["id"]], 10)
+    for i in range(30):
+        ss.set(width, 20 + i)
+        is_near(volume(), 100 * (20 + i))
+
+
 def test_unsaved_changes():
     """Only the user can discard changes."""
     new()
@@ -592,7 +690,8 @@ async def over_stdio(env):
         async with ClientSession(read, write) as session:
             await session.initialize()
             tools = {t.name for t in (await session.list_tools()).tools}
-            assert tools == {"describe", "render", "select", "command", "add", "set", "panel"}
+            assert tools == {"describe", "render", "wait", "select", "command", "add", "set",
+                             "panel"}
             result = await session.call_tool("add", {"type": "circle", "points": [[0, 0]],
                                                      "radius": 5})
             assert json.loads(result.content[0].text)["created"], result
@@ -607,7 +706,7 @@ async def over_stdio(env):
 
 
 def main():
-    global work, start_program, crash
+    global work, program, start_program, crash
     executable = os.path.abspath(sys.argv[1])
     tests = {n[5:]: f for n, f in globals().items() if n.startswith("test_")}
     only = sys.argv[2:]

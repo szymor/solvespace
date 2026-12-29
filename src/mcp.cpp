@@ -7,7 +7,7 @@
 // follows links in the text window. Only drawing is different, since that
 // would otherwise need a mouse.
 //
-// Everything runs in the main thread, from a timer. Each connection carries
+// Everything runs in the main thread, from its event loop. Each connection carries
 // one request, a line of tab-separated fields: the action, then key=value
 // pairs, with backslash, tab and newline escaped. The reply is a JSON object.
 //-----------------------------------------------------------------------------
@@ -23,7 +23,7 @@
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
-#include <poll.h>
+#include <list>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -1252,10 +1252,19 @@ static bool Dispatch(Object *reply) {
     }
 
     std::set<std::string> before = AllIds();
+    if(action != "select" && current->Has("ids")) {
+        // Select in the same request, so that the user can't change it between.
+        if(!Select()) return false;
+        SS.Refresh();
+    }
     bool okay;
     if(action == "select") {
         okay = Select();
     } else if(action == "command") {
+        // Some commands, like those that measure the volume, use the mesh for
+        // the display. That is only made when the window is next drawn, and
+        // this request might have come before then.
+        SK.GetGroup(SS.GW.activeGroup)->GenerateDisplayItems();
         okay = RunCommand(reply);
     } else if(action == "add") {
         okay = Add();
@@ -1312,16 +1321,29 @@ static std::string HandleRequest(const std::string &line) {
 // The socket
 //-----------------------------------------------------------------------------
 
-static const unsigned POLL_INTERVAL  = 50;    // ms
-static const unsigned BUSY_INTERVAL  = 5;     // ms, soon after a request
-static const int64_t  BUSY_TIME      = 500;   // ms
 static const unsigned RETRY_INTERVAL = 2000;  // ms
-static const int      CLIENT_TIMEOUT = 1000;  // ms
 static const size_t   MAX_REQUEST    = 1 << 20;
+static const size_t   MAX_CLIENTS    = 8;
 
-static int                 listener = -1;
-static std::string         problem;
-static Platform::TimerRef  timer;
+// Nothing here may wait for a client, since that would freeze the window.
+struct Client {
+    int                   fd;
+    std::string           request;
+    std::string           reply;
+    std::shared_ptr<void> watch;
+
+    ~Client() {
+        watch.reset();
+        close(fd);
+    }
+};
+
+static int                                listener = -1;
+static std::shared_ptr<void>              listenerWatch;
+static std::list<std::shared_ptr<Client>> clients;
+static std::string                        problem;
+
+static void Accept();
 
 static bool SocketAddress(sockaddr_un *address) {
     // Only this directory is sure to be private to the user.
@@ -1348,8 +1370,10 @@ static void Listen() {
 
     // Another window might be listening already; or it might have crashed, and
     // left the socket behind.
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if(fd >= 0 && connect(fd, (sockaddr *)&address, sizeof(address)) == 0) {
+    // If it is too busy to take another connection (EAGAIN), then don't wait.
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if(fd >= 0 && (connect(fd, (sockaddr *)&address, sizeof(address)) == 0 ||
+                   errno == EAGAIN)) {
         close(fd);
         problem = "in use by another window";
         return;
@@ -1365,67 +1389,71 @@ static void Listen() {
         return;
     }
     listener = fd;
+    listenerWatch = WatchFile(fd, /*forWriting=*/false, Accept);
 }
 
-static void Serve(int fd) {
-    // The client sends its request as soon as it connects, so this won't
-    // hold up the user interface, unless something is wrong.
-    std::string request;
-    int64_t deadline = GetMilliseconds() + CLIENT_TIMEOUT;
-    while(request.empty() || request.back() != '\n') {
-        int64_t left = deadline - GetMilliseconds();
-        pollfd p = { fd, POLLIN, 0 };
-        if(left <= 0 || request.size() > MAX_REQUEST || poll(&p, 1, (int)left) <= 0) return;
-        char buffer[4096];
-        ssize_t n = recv(fd, buffer, sizeof(buffer), 0);
-        if(n <= 0) return;
-        request.append(buffer, (size_t)n);
-    }
-    request.pop_back();
-
-    std::string reply = HandleRequest(request);
-
-    timeval timeout = { CLIENT_TIMEOUT / 1000, 0 };
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-    for(size_t sent = 0; sent < reply.size();) {
-        ssize_t n = send(fd, reply.data() + sent, reply.size() - sent, MSG_NOSIGNAL);
-        if(n <= 0) return;
-        sent += (size_t)n;
-    }
+static void Send(std::shared_ptr<Client> client) {
+    ssize_t n = send(client->fd, client->reply.data(), client->reply.size(), MSG_NOSIGNAL);
+    if(n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+    if(n > 0) client->reply.erase(0, (size_t)n);
+    if(n < 0 || client->reply.empty()) clients.remove(client);
 }
 
-static void Poll() {
-    static int64_t lastRequest;
-    if(!SS.allowMcp) return;
-    if(listener < 0) {
-        std::string before = problem;
-        Listen();
-        if(problem != before) SS.ScheduleShowTW();
-    } else if(!current) {
-        int fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
-        if(fd >= 0) {
-            Serve(fd);
-            close(fd);
-            lastRequest = GetMilliseconds();
-        }
+static void Receive(std::shared_ptr<Client> client) {
+    if(current) return;
+    char buffer[4096];
+    ssize_t n = recv(client->fd, buffer, sizeof(buffer), 0);
+    if(n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+    if(n > 0) client->request.append(buffer, (size_t)n);
+    if(n <= 0 || client->request.size() > MAX_REQUEST || !SS.allowMcp) {
+        clients.remove(client);
+        return;
     }
-    // The request might have turned this off.
-    if(!SS.allowMcp) return;
-    bool busy = GetMilliseconds() - lastRequest < BUSY_TIME;
-    timer->RunAfter(listener < 0 ? RETRY_INTERVAL : busy ? BUSY_INTERVAL : POLL_INTERVAL);
+    if(client->request.back() != '\n') return;
+    client->request.pop_back();
+
+    client->reply = HandleRequest(client->request);
+    // Most replies can be sent at once; otherwise, continue when there is room.
+    std::weak_ptr<Client> weak = client;
+    client->watch = WatchFile(client->fd, /*forWriting=*/true, [weak] {
+        if(auto client = weak.lock()) Send(client);
+    });
+    Send(client);
+}
+
+static void Accept() {
+    if(current) return;
+    int fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    if(fd < 0) return;
+    // A client sends its request at once, so the oldest of many is stuck.
+    if(clients.size() >= MAX_CLIENTS) clients.pop_front();
+
+    auto client = std::make_shared<Client>();
+    client->fd = fd;
+    std::weak_ptr<Client> weak = client;
+    client->watch = WatchFile(fd, /*forWriting=*/false, [weak] {
+        if(auto client = weak.lock()) Receive(client);
+    });
+    clients.push_back(client);
 }
 
 void Update() {
     if(SS.allowMcp && listener < 0) {
-        if(!timer) {
-            timer = Platform::CreateTimer();
-            timer->onTimeout = Poll;
-        }
+        std::string before = problem;
         Listen();
-        timer->RunAfter(listener < 0 ? RETRY_INTERVAL : POLL_INTERVAL);
+        if(problem != before) SS.ScheduleShowTW();
+        if(listener < 0) {
+            static Platform::TimerRef retryTimer;
+            if(!retryTimer) {
+                retryTimer = Platform::CreateTimer();
+                retryTimer->onTimeout = Update;
+            }
+            retryTimer->RunAfter(RETRY_INTERVAL);
+        }
     } else if(!SS.allowMcp && listener >= 0) {
         sockaddr_un address;
         if(SocketAddress(&address)) unlink(address.sun_path);
+        listenerWatch.reset();
         close(listener);
         listener = -1;
     }

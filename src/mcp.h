@@ -6,6 +6,8 @@
 #ifndef SOLVESPACE_MCP_H
 #define SOLVESPACE_MCP_H
 
+#include <functional>
+#include <memory>
 #include <string>
 
 #include "config.h"
@@ -35,6 +37,10 @@ Platform::MessageDialogRef InterceptMessageDialog();
 Platform::FileDialogRef InterceptFileDialog(bool isSave);
 // A dialog box that the user has open; requests are refused until it closes.
 void NoteUserDialog(const std::shared_ptr<void> &dialog);
+
+// Implemented by the platform code: call this from the event loop whenever the
+// file can be read, or written, until the result is released.
+std::shared_ptr<void> WatchFile(int fd, bool forWriting, std::function<void()> onReady);
 
 }
 }

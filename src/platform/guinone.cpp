@@ -4,6 +4,8 @@
 // Copyright 2016 whitequark
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "config.h"
+#include "mcp.h"
 #include <cairo.h>
 
 namespace SolveSpace {
@@ -141,5 +143,10 @@ void ExitGui() {
 void ClearGui() {}
 
 }
+
+#if defined(HAVE_MCP)
+// There is no event loop.
+std::shared_ptr<void> Mcp::WatchFile(int, bool, std::function<void()>) { return nullptr; }
+#endif
 
 }

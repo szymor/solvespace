@@ -93,11 +93,26 @@ def format_point(point):
 
 
 @mcp.tool(structured_output=False)
-def describe(group: str | None = None) -> dict:
+def describe(group: str | None = None, types: list[str] | None = None,
+             near: list[float] | None = None, start: int | None = None,
+             ids: list[str] | None = None) -> dict:
     """Describe the open sketch: its groups, and the entities, constraints and
     parameters in one of them (the active group, unless you give another's ID).
-    Also gives the selection, view, file and units."""
-    return call("describe", group=group)
+    Also gives the selection, view, file and units.
+
+    Entities are listed by type, then ID. Curves include their points, which
+    aren't listed again. Long lists are cut short; `omitted` counts the rest.
+    To see more of them, or only what you need:
+
+    types: only these, and more of each: 'line', 'arc', 'circle', 'spline',
+      'closed_spline', 'text', 'image', 'workplane', 'face', 'normal', 'point'
+      (all of the points) or 'constraint'.
+    near: list the entities nearest to this point first.
+    start: skip this many of each type.
+    ids: describe just these, from any group, and ignore the rest."""
+    return call("describe", group=group, types=",".join(types) if types else None,
+                near=format_point(near) if near else None, start=start,
+                ids=",".join(ids) if ids else None)
 
 
 @mcp.tool(structured_output=False)
@@ -174,12 +189,14 @@ def set(id: str, value: str | float | list[float] | list[list[float]]) -> dict:
 
 
 @mcp.tool(structured_output=False)
-def panel(click: int | None = None, text: str | None = None) -> dict:
+def panel(click: str | None = None, text: str | None = None) -> dict:
     """Read the property browser, which describes the selection if there is one,
     or else shows a page such as the list of groups. Links look like {5:label}.
 
-    click: number of a link in the last panel you read; the panel that
-      results is returned.
+    click: the link to follow: all of the text between its braces, like
+      '5:label', from the last panel you read. Gives the panel that results.
+      If the panel has changed since you read it, then this does nothing but
+      give you the new one.
     text: new value, if the link edits something (like [change] or [edit])."""
     return call("panel", click=click, text=text)
 

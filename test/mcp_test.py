@@ -54,7 +54,20 @@ def created(reply, kind):
 
 
 def entities(type, group=None):
-    return [e for e in ss.describe(group)["entities"] if e["type"] == type]
+    """All of the entities of a type, a page at a time"""
+    found = []
+    while True:
+        reply = ss.describe(group, types=[type], start=len(found))
+        for id, e in reply["entities"].get(type, {}).items():
+            if type == "point":
+                e = {"at": e}
+            elif type not in ("normal", "face"):
+                e = dict(e, points=list(e["points"]))
+            else:
+                e = {"is": e}
+            found.append(dict(e, id=id))
+        if type not in reply.get("omitted", {}):
+            return found
 
 
 def point_at(*xyz):
@@ -75,9 +88,9 @@ def dimension(ids, value, command="distance_diameter"):
 def click(label, text=None):
     """Follow the first link in the panel whose text matches label."""
     shown = ss.panel()["panel"]
-    for number, link in re.findall(r"\{(\d+):([^}]*)\}", shown):
+    for link in re.findall(r"\{(\d+:[^}]*)\}", shown):
         if re.search(label, link):
-            return ss.panel(int(number), text)["panel"]
+            return ss.panel(link, text)["panel"]
     raise AssertionError(f"no link {label!r} in {shown}")
 
 
@@ -198,11 +211,7 @@ def test_bracket():
 
 
 def at(id):
-    for g in ss.describe()["groups"]:
-        for e in ss.describe(g["id"])["entities"]:
-            if e["id"] == id:
-                return e["at"]
-    raise AssertionError(id)
+    return ss.describe(ids=[id])["entities"][id]["point"]
 
 
 def test_shapes():
@@ -220,10 +229,10 @@ def test_shapes():
     assert entities("text")[0]["text"] == "Tab\there"
     comment, = created(ss.add("comment", [[0, 80]], text="hello"), "c")
     ss.set(comment, 'a "quoted" \\ word')
-    assert any(c.get("label") == 'a "quoted" \\ word' for c in ss.describe()["constraints"])
+    assert any(c.get("label") == 'a "quoted" \\ word' for c in ss.describe()["constraints"].values())
     ss.command("undo")
     ss.command("undo")
-    assert all(c["id"] != comment for c in ss.describe()["constraints"])
+    assert comment not in ss.describe()["constraints"]
 
     # Spline points, which are otherwise only in the context menu
     ss.select([entities("spline")[0]["id"]])
@@ -292,15 +301,71 @@ def test_panel():
     shown = ss.panel()["panel"]
     assert "[x]  allow control by AI clients (MCP)" in shown, shown
     line = next(i for i, l in enumerate(shown.splitlines()) if "autosave interval" in l)
-    link = re.search(r"\{(\d+):", shown.splitlines()[line + 1]).group(1)
-    fails("edits a value", ss.panel, int(link))
-    assert "   7 " in ss.panel(int(link), "7")["panel"]
-    fails("no link", ss.panel, 9999)
+    link = re.search(r"\{(\d+:[^}]*)\}", shown.splitlines()[line + 1]).group(1)
+    fails("edits a value", ss.panel, link)
+    assert "   7 " in ss.panel(link, "7")["panel"]
     # An icon
-    icon = re.search(r"\{(\d+):(\w+) workplanes from", ss.panel()["panel"])
-    after = ss.panel(int(icon.group(1)))["panel"]
+    icon = re.search(r"\{(\d+:(\w+) workplanes from[^}]*)\}", ss.panel()["panel"])
+    after = ss.panel(icon.group(1))["panel"]
     assert re.search(r"\{\d+:(\w+) workplanes from", after).group(1) != icon.group(2)
-    ss.panel(int(icon.group(1)))
+    click("workplanes from")
+
+
+def test_panel_changes():
+    """A link that was read earlier must not do something else now."""
+    new()
+    ss.add("circle", [[0, 0]], radius=5)
+    ss.command("extrude")
+    ss.command("step_translating")
+    pages = {}
+    for group in ("g003", "g004"):
+        click("home")
+        pages[group] = click(group + "-")
+        assert f"GROUP  {group}" in pages[group]
+    delete = [re.search(r"\{(\d+:del)\}", page).group(1) for page in pages.values()]
+    assert delete[0] == delete[1], "these look the same, which is what makes this dangerous"
+
+    # The user goes to the other group; here, by a request that we don't read.
+    ss.panel()
+    ss.select([entities("line")[0]["id"]])
+    fails("Nothing was clicked", ss.panel, delete[0])
+    ss.select([])
+    fails("Nothing was clicked", ss.panel, delete[0])
+    assert len(ss.describe()["groups"]) == 4
+    # The refusal gives the new panel, so now it can go ahead.
+    ss.panel(delete[0])
+    assert len(ss.describe()["groups"]) == 3
+
+    ss.panel()
+    for link in ("9999:x", "0", "0:something else", "x:home"):
+        fails("no link", ss.panel, link)
+
+
+def test_describe_size():
+    new()
+    for i in range(10):
+        ss.add("rectangle", [[i * 10, 0], [i * 10 + 5, 5]])
+    ss.command("extrude")
+    ss.command("step_translating")
+    reply = ss.describe()
+    assert len(json.dumps(reply)) < 10000, len(json.dumps(reply))
+    omitted = reply["omitted"]["line"]
+    lines = entities("line")
+    assert len(lines) == len({e["id"] for e in lines})
+    assert len(lines) == omitted + len(reply["entities"]["line"]) > 300
+    assert len(json.dumps(ss.describe(types=["line", "point"]))) < 20000
+
+    # The nearest is first.
+    target = at(lines[-1]["points"][0])
+    nearest = next(iter(ss.describe(types=["point"], near=target)["entities"]["point"].values()))
+    assert max(abs(a - b) for a, b in zip(nearest, target)) < 1e-6
+
+    only = ss.describe("g2", types=["constraint"])
+    assert only["entities"] == {} and "groups" not in only and only["constraints"]
+    c = next(iter(only["constraints"]))
+    assert ss.describe(ids=[c, "r4"])["constraints"][c] == only["constraints"][c]
+    assert "line" in ss.describe(ids=["r4"])["entities"]["e40000"]
+    fails("no type 'lines'", ss.describe, types=["lines"])
 
 
 def test_commands_without_selection():
@@ -409,7 +474,7 @@ def test_two_windows():
 
 def click_line(label):
     line, = [l for l in ss.panel()["panel"].splitlines() if label in l]
-    return ss.panel(int(re.search(r"\{(\d+):", line).group(1)))
+    return ss.panel(re.search(r"\{(\d+:[^}]*)\}", line).group(1))
 
 
 def test_unsaved_changes():

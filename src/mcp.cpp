@@ -59,8 +59,8 @@ static std::string Number(double v) {
     // JSON has no way to write these. (Despite its name, this is true for the
     // numbers that are not reasonable.)
     if(IsReasonable(v)) return "null";
-    // Avoid writing -0.
-    return ssprintf("%.10g", v == 0 ? 0 : v);
+    // Don't bother with rounding errors, or with writing -0.
+    return ssprintf("%.8g", fabs(v) < 1e-9 ? 0 : v);
 }
 
 static std::string Coordinates(Vector v) {
@@ -76,6 +76,7 @@ public:
         return *this;
     }
     std::string Json() const { return "{" + text + "}"; }
+    size_t Size() const { return text.size(); }
 };
 
 static std::string Array(const std::vector<std::string> &items) {
@@ -292,6 +293,29 @@ static bool Find(const std::string &id, Entity **e, Constraint **c) {
     return Fail("There is no entity, request or constraint '" + id + "'.");
 }
 
+// A point is x,y,z, or just two coordinates in the active workplane.
+static bool ParsePoint(const std::string &s, Vector *p) {
+    std::vector<std::string> parts = Split(s, ',');
+    double v[3] = {};
+    bool okay = (parts.size() == 2 || parts.size() == 3);
+    for(size_t i = 0; okay && i < parts.size(); i++) {
+        okay = ParseNumber(parts[i], &v[i]);
+    }
+    if(!okay) return Fail("'" + s + "' is not a point; give 2 or 3 coordinates.");
+
+    *p = Vector::From(v[0], v[1], v[2]);
+    if(parts.size() == 2) {
+        if(!SS.GW.LockedInWorkplane()) {
+            return Fail("No workplane is active, so points need 3 coordinates.");
+        }
+        Entity *w = SK.GetEntity(SS.GW.ActiveWorkplane());
+        *p = w->WorkplaneGetOffset()
+                 .Plus(w->Normal()->NormalU().ScaledBy(v[0]))
+                 .Plus(w->Normal()->NormalV().ScaledBy(v[1]));
+    }
+    return true;
+}
+
 //-----------------------------------------------------------------------------
 // Describing the sketch
 //-----------------------------------------------------------------------------
@@ -313,34 +337,52 @@ static const char *EntityTypeName(const Entity &e) {
     }
 }
 
+// The entity's points, with where they are
+static std::string DescribePoints(const Entity &e) {
+    Object points;
+    for(hEntity hp : e.point) {
+        if(hp.v == 0) break;
+        points.Add(Id(hp), Coordinates(SK.GetEntity(hp)->PointGetNum()));
+    }
+    return points.Json();
+}
+
 static std::string DescribeEntity(const Entity &e) {
+    if(e.IsPoint()) return Coordinates(e.PointGetNum());
+    if(e.IsNormal()) return Coordinates(e.NormalN());
     Object o;
-    o.Add("id", Quote(Id(e.h))).Add("type", Quote(EntityTypeName(e)));
-    if(e.IsPoint()) {
-        o.Add("at", Coordinates(e.PointGetNum()));
-    } else if(e.IsNormal()) {
-        o.Add("direction", Coordinates(e.NormalN()));
-    } else if(e.IsFace()) {
+    if(e.IsFace()) {
         o.Add("at", Coordinates(e.FaceGetPointNum()));
         o.Add("normal", Coordinates(e.FaceGetNormalNum().WithMagnitude(1)));
-    } else {
-        std::vector<std::string> points;
-        for(hEntity hp : e.point) {
-            if(hp.v == 0) break;
-            points.push_back(Quote(Id(hp)));
-        }
-        o.Add("points", Array(points));
-        if(e.normal.v) o.Add("normal", Quote(Id(e.normal)));
-        if(e.IsCircle()) o.Add("radius", Number(e.CircleGetRadiusNum()));
-        if(!e.str.empty()) o.Add("text", Quote(e.str));
+        return o.Json();
     }
+    o.Add("points", DescribePoints(e));
+    if(e.normal.v) o.Add("normal", Quote(Id(e.normal)));
+    if(e.IsCircle()) o.Add("radius", Number(e.CircleGetRadiusNum()));
+    if(!e.str.empty()) o.Add("text", Quote(e.str));
     if(e.construction) o.Add("construction", Bool(true));
     return o.Json();
 }
 
+// Roughly where an entity is, to sort by distance
+static Vector PlaceOf(const Entity &e) {
+    if(e.IsPoint()) return e.PointGetNum();
+    if(e.IsFace()) return e.FaceGetPointNum();
+    Vector sum = {};
+    int n = 0;
+    for(hEntity hp : e.point) {
+        if(hp.v == 0) break;
+        sum = sum.Plus(SK.GetEntity(hp)->PointGetNum());
+        n++;
+    }
+    return n ? sum.ScaledBy(1.0 / n) : sum;
+}
+
 static std::string DescribeConstraint(const Constraint &c) {
     Object o;
-    o.Add("id", Quote(Id(c.h))).Add("type", Quote(c.DescriptionString()));
+    // Leave out the handle, which comes first.
+    std::string name = c.DescriptionString();
+    o.Add("type", Quote(name.substr(name.find('-') + 1)));
     if(c.HasLabel()) o.Add("label", Quote(c.Label()));
     if(c.HasExpression()) o.Add("expression", Quote(c.expression));
     if(c.reference) o.Add("reference", Bool(true));
@@ -367,10 +409,10 @@ static const char *SolveResultName(const Group &g) {
 static std::string DescribeGroup(Group &g) {
     Object o;
     o.Add("id", Quote(Id(g.h))).Add("name", Quote(g.DescriptionString()));
-    o.Add("solve", Quote(SolveResultName(g)));
     if(g.IsSolvedOkay()) {
         o.Add("dof", ssprintf("%d", g.solved.dof));
     } else {
+        o.Add("solve", Quote(SolveResultName(g)));
         std::vector<std::string> remove;
         for(hConstraint hc : g.solved.remove) remove.push_back(Quote(Id(hc)));
         o.Add("remove_one_of", Array(remove));
@@ -387,7 +429,59 @@ static std::string DescribeGroup(Group &g) {
     return o.Json();
 }
 
+// A client pays for everything that it reads, so there is a limit to how much
+// of each type we list, in bytes; more if it asked for just some types.
+static const size_t LIST_LIMIT        = 1500;
+static const size_t LIST_LIMIT_CHOSEN = 8000;
+
+struct Listed {
+    std::string id, json;
+    double      order;
+};
+
+// As many as fit, in order; and note how many don't.
+static std::string List(const std::string &type, std::vector<Listed> list, size_t start,
+                        size_t limit, Object *omitted) {
+    std::stable_sort(list.begin(), list.end(),
+                     [](const Listed &a, const Listed &b) { return a.order < b.order; });
+    Object items;
+    size_t i = std::min(start, list.size());
+    for(size_t first = i; i < list.size(); i++) {
+        // But at least one, so that starting from there makes progress.
+        if(i > first && items.Size() + list[i].json.size() > limit) break;
+        items.Add(list[i].id, list[i].json);
+    }
+    if(i < list.size()) omitted->Add(type, ssprintf("%d", (int)(list.size() - i)));
+    return items.Json();
+}
+
+static bool DescribeIds(const std::vector<std::string> &ids, Object *reply) {
+    Object entities, constraints;
+    for(const std::string &id : ids) {
+        Entity *e;
+        Constraint *c;
+        if(!Find(id, &e, &c)) return false;
+        if(c) {
+            constraints.Add(id, DescribeConstraint(*c));
+        } else {
+            Object o;
+            o.Add("group", Quote(Id(e->group)));
+            o.Add(EntityTypeName(*e), DescribeEntity(*e));
+            entities.Add(Id(e->h), o.Json());
+        }
+    }
+    reply->Add("entities", entities.Json()).Add("constraints", constraints.Json());
+    return true;
+}
+
 static bool Describe(Object *reply) {
+    static const std::vector<std::string> TYPES = {
+        "line", "arc", "circle", "spline", "closed_spline", "text", "image", "workplane",
+        "face", "normal", "point"
+    };
+
+    if(current->Has("ids")) return DescribeIds(Split(current->Get("ids"), ','), reply);
+
     hGroup hg = SS.GW.activeGroup;
     std::string which = current->Get("group");
     if(!which.empty()) {
@@ -398,41 +492,94 @@ static bool Describe(Object *reply) {
         if(hg.v == 0) return Fail("There is no group '" + which + "'.");
     }
 
-    std::vector<std::string> groups, entities, constraints, parameters, selection;
-    for(hGroup h : SK.groupOrder) {
-        groups.push_back(DescribeGroup(*SK.GetGroup(h)));
+    std::vector<std::string> chosen = Split(current->Get("types"), ',');
+    for(const std::string &type : chosen) {
+        if(type != "constraint" && std::find(TYPES.begin(), TYPES.end(), type) == TYPES.end()) {
+            std::string all = "constraint";
+            for(const std::string &t : TYPES) all += ", " + t;
+            return Fail("There is no type '" + type + "'; the types are: " + all + ".");
+        }
+    }
+    auto isChosen = [&](const std::string &type) {
+        return chosen.empty() || std::find(chosen.begin(), chosen.end(), type) != chosen.end();
+    };
+
+    double start = 0;
+    if(current->Has("start") && (!ParseNumber(current->Get("start"), &start) || start < 0)) {
+        return Fail("The start must be a number, from 0.");
+    }
+    Vector near;
+    bool haveNear = current->Has("near");
+    if(haveNear && !ParsePoint(current->Get("near"), &near)) return false;
+
+    std::map<std::string, std::vector<Listed>> lists;
+    std::set<uint32_t> shown;
+    if(chosen.empty()) {
+        // Curves show their points, so don't repeat those.
+        for(Entity &e : SK.entity) {
+            if(e.group != hg || e.IsPoint() || e.IsNormal() || e.IsFace() || e.IsDistance()) {
+                continue;
+            }
+            for(hEntity hp : e.point) shown.insert(hp.v);
+        }
     }
     for(Entity &e : SK.entity) {
-        if(e.group == hg && !e.IsDistance()) entities.push_back(DescribeEntity(e));
+        if(e.group != hg || e.IsDistance() || (e.IsPoint() && shown.count(e.h.v))) continue;
+        std::string type = EntityTypeName(e);
+        if(!isChosen(type)) continue;
+        double distance = haveNear ? PlaceOf(e).Minus(near).Magnitude() : 0;
+        lists[type].push_back({ Id(e.h), DescribeEntity(e), distance });
     }
+    std::vector<Listed> constraints;
     for(Constraint &c : SK.constraint) {
-        if(c.group == hg) constraints.push_back(DescribeConstraint(c));
-    }
-    for(Request &r : SK.request) {
-        if(r.group != hg || !(r.IsNamedParam() || r.IsLinkParam())) continue;
-        Object o;
-        o.Add("name", Quote(r.str)).Add("value", Number(SK.GetParam(r.NamedParam())->val));
-        if(r.HasExpression()) o.Add("expression", Quote(r.expression));
-        parameters.push_back(o.Json());
-    }
-    for(GraphicsWindow::Selection &s : SS.GW.selection) {
-        selection.push_back(Quote(s.entity.v ? Id(s.entity) : Id(s.constraint)));
+        if(c.group != hg || !isChosen("constraint")) continue;
+        // Those with a value first, since they are the most interesting.
+        constraints.push_back({ Id(c.h), DescribeConstraint(c), c.HasLabel() ? 0.0 : 1.0 });
     }
 
-    reply->Add("file", Quote(SS.saveFile.raw));
-    reply->Add("unsaved", Bool(SS.unsaved));
-    reply->Add("dimension_units", Quote(SS.UnitName()));
-    reply->Add("groups", Array(groups));
-    reply->Add("active_group", Quote(Id(SS.GW.activeGroup)));
-    reply->Add("active_workplane",
-               SS.GW.LockedInWorkplane() ? Quote(Id(SS.GW.ActiveWorkplane())) : "null");
-    reply->Add("view_right", Coordinates(SS.GW.projRight));
-    reply->Add("view_up", Coordinates(SS.GW.projUp));
-    reply->Add("selection", Array(selection));
+    if(chosen.empty()) {
+        std::vector<std::string> groups, parameters, selection;
+        for(hGroup h : SK.groupOrder) {
+            groups.push_back(DescribeGroup(*SK.GetGroup(h)));
+        }
+        for(Request &r : SK.request) {
+            if(r.group != hg || !(r.IsNamedParam() || r.IsLinkParam())) continue;
+            Object o;
+            o.Add("name", Quote(r.str));
+            o.Add("value", Number(SK.GetParam(r.NamedParam())->val));
+            if(r.HasExpression()) o.Add("expression", Quote(r.expression));
+            parameters.push_back(o.Json());
+        }
+        for(GraphicsWindow::Selection &s : SS.GW.selection) {
+            selection.push_back(Quote(s.entity.v ? Id(s.entity) : Id(s.constraint)));
+        }
+
+        reply->Add("file", Quote(SS.saveFile.raw));
+        reply->Add("unsaved", Bool(SS.unsaved));
+        reply->Add("dimension_units", Quote(SS.UnitName()));
+        reply->Add("groups", Array(groups));
+        reply->Add("active_group", Quote(Id(SS.GW.activeGroup)));
+        reply->Add("active_workplane",
+                   SS.GW.LockedInWorkplane() ? Quote(Id(SS.GW.ActiveWorkplane())) : "null");
+        reply->Add("view_right", Coordinates(SS.GW.projRight));
+        reply->Add("view_up", Coordinates(SS.GW.projUp));
+        reply->Add("selection", Array(selection));
+        reply->Add("parameters", Array(parameters));
+    }
+
+    size_t limit = chosen.empty() ? LIST_LIMIT : LIST_LIMIT_CHOSEN;
+    Object entities, omitted;
+    for(const std::string &type : TYPES) {
+        if(lists[type].empty()) continue;
+        entities.Add(type, List(type, lists[type], (size_t)start, limit, &omitted));
+    }
+    std::string constraintList =
+        List("constraint", constraints, (size_t)start, limit, &omitted);
+
     reply->Add("described_group", Quote(Id(hg)));
-    reply->Add("entities", Array(entities));
-    reply->Add("constraints", Array(constraints));
-    reply->Add("parameters", Array(parameters));
+    reply->Add("entities", entities.Json());
+    reply->Add("constraints", constraintList);
+    if(omitted.Json() != "{}") reply->Add("omitted", omitted.Json());
     return true;
 }
 
@@ -613,29 +760,6 @@ static bool RunCommand(Object *reply) {
 //-----------------------------------------------------------------------------
 // Drawing, and changing values
 //-----------------------------------------------------------------------------
-
-// A point is x,y,z, or just two coordinates in the active workplane.
-static bool ParsePoint(const std::string &s, Vector *p) {
-    std::vector<std::string> parts = Split(s, ',');
-    double v[3] = {};
-    bool okay = (parts.size() == 2 || parts.size() == 3);
-    for(size_t i = 0; okay && i < parts.size(); i++) {
-        okay = ParseNumber(parts[i], &v[i]);
-    }
-    if(!okay) return Fail("'" + s + "' is not a point; give 2 or 3 coordinates.");
-
-    *p = Vector::From(v[0], v[1], v[2]);
-    if(parts.size() == 2) {
-        if(!SS.GW.LockedInWorkplane()) {
-            return Fail("No workplane is active, so points need 3 coordinates.");
-        }
-        Entity *w = SK.GetEntity(SS.GW.ActiveWorkplane());
-        *p = w->WorkplaneGetOffset()
-                 .Plus(w->Normal()->NormalU().ScaledBy(v[0]))
-                 .Plus(w->Normal()->NormalV().ScaledBy(v[1]));
-    }
-    return true;
-}
 
 static void Place(hEntity he, Vector p) {
     SK.GetEntity(he)->PointForceTo(p);
@@ -901,6 +1025,18 @@ static bool Set() {
 
 struct PanelLink { int row, col; };
 
+// The panel as it was last sent to the client, along with what each link does;
+// the numbers that it knows are for this.
+static std::string shownPanel;
+
+static std::string PanelState(const std::string &text, const std::vector<PanelLink> &links) {
+    std::string state = text;
+    for(const PanelLink &l : links) {
+        state += ssprintf("%x ", SS.TW.meta[l.row][l.col].data);
+    }
+    return state;
+}
+
 static std::string PanelText(std::vector<PanelLink> *links) {
     static const std::map<uint32_t, const char *> SYMBOLS = {
         { 0xe000, "[ ]" }, { 0xe001, "[x]" }, { 0xe002, "( )" }, { 0xe003, "(x)" },
@@ -947,23 +1083,38 @@ static std::string PanelText(std::vector<PanelLink> *links) {
         line.erase(line.find_last_not_of(' ') + 1);
         text += line + "\n";
     }
+    text += "\nIcons:";
+    std::vector<std::string> icons = TextWindow::IconTooltips();
+    for(size_t i = 0; i < icons.size(); i++) {
+        text += ssprintf(" {%d:%s}", (int)(links->size() + i), icons[i].c_str());
+    }
     return text;
 }
 
 static bool Panel(Object *reply) {
     TextWindow &tw = SS.TW;
-    std::vector<std::string> icons = TextWindow::IconTooltips();
     std::vector<PanelLink> links;
     std::string click = current->Get("click");
     bool okay = true;
 
     tw.Show();
     if(!click.empty()) {
-        PanelText(&links);
+        std::string text = PanelText(&links);
+        std::string state = PanelState(text, links);
+        if(state != shownPanel) {
+            // The same number, or even the same words, could now mean
+            // something else, like deleting another group.
+            shownPanel = state;
+            reply->Add("panel", Quote(text));
+            return Fail("Nothing was clicked, since the panel has changed since you last read "
+                        "it. This is how it is now.");
+        }
+        size_t colon = click.find(':');
         double number;
-        if(!ParseNumber(click, &number) || number < 0 ||
-           number >= (double)(links.size() + icons.size())) {
-            return Fail("There is no link " + click + ".");
+        if(colon == std::string::npos || !ParseNumber(click.substr(0, colon), &number) ||
+           text.find("{" + click + "}") == std::string::npos) {
+            return Fail("There is no link {" + click + "}. Give all of the text between the "
+                        "braces, including the number.");
         }
         size_t i = (size_t)number;
 
@@ -995,11 +1146,8 @@ static bool Panel(Object *reply) {
     }
 
     links.clear();
-    std::string text = PanelText(&links) + "\nIcons:";
-    icons = TextWindow::IconTooltips();
-    for(size_t i = 0; i < icons.size(); i++) {
-        text += ssprintf(" {%d:%s}", (int)(links.size() + i), icons[i].c_str());
-    }
+    std::string text = PanelText(&links);
+    shownPanel = PanelState(text, links);
     reply->Add("panel", Quote(text));
     return okay;
 }

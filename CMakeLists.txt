@@ -64,6 +64,8 @@ set(USE_GTK4_GUI      OFF CACHE BOOL
     "Whether GTK 4 is used instead of GTK 3 for the graphical interface")
 set(ENABLE_CLI        ${INCLUDE_NATIVE_COMPONENTS} CACHE BOOL
     "Whether the command line interface is enabled")
+set(ENABLE_MCP        ON CACHE BOOL
+    "Whether AI clients can be allowed to control the GTK 3 graphical interface")
 set(ENABLE_TESTS      ${INCLUDE_NATIVE_COMPONENTS} CACHE BOOL
     "Whether the test suite will be built and run")
 set(ENABLE_COVERAGE   OFF CACHE BOOL

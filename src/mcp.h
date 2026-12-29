@@ -1,0 +1,32 @@
+//-----------------------------------------------------------------------------
+// Control of the running program by an AI client, over a local socket. The
+// other end is the MCP server in python/solvespace_mcp.py.
+//-----------------------------------------------------------------------------
+
+#ifndef SOLVESPACE_MCP_H
+#define SOLVESPACE_MCP_H
+
+#include <string>
+
+#include "platform/gui.h"
+
+namespace SolveSpace {
+namespace Mcp {
+
+// Start or stop listening, to agree with SS.allowMcp.
+void Update();
+// What to show in the configuration screen.
+std::string StatusString();
+
+// While a request is being handled, nobody is there to answer a dialog box.
+// These return a stand-in that answers from the request, or NULL at any other
+// time; the platform code calls them before it makes a real dialog box.
+Platform::MessageDialogRef InterceptMessageDialog();
+Platform::FileDialogRef InterceptFileDialog(bool isSave);
+// A dialog box that the user has open; requests are refused until it closes.
+void NoteUserDialog(const std::shared_ptr<void> &dialog);
+
+}
+}
+
+#endif

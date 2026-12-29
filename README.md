@@ -349,6 +349,42 @@ ninja
 [mingw]: http://www.mingw.org/
 [msys2]: https://www.msys2.org/
 
+## Control by AI clients
+
+An AI client that supports the [Model Context Protocol](https://modelcontextprotocol.io/)
+can work in an open SolveSpace window: it can see the sketch, draw, constrain, make solids and
+use the other menu commands and the property browser. You see each change as it is made, and can
+undo it. This works in the GTK 3 version, and needs Python 3.10 or later with the `mcp` package,
+version 2 or later (`pip install "mcp>=2"`).
+
+1. In SolveSpace, choose _Edit → Configuration..._ and turn on _allow control by AI clients (MCP)_.
+   It is off by default. The setting is kept when you quit SolveSpace normally.
+2. Add `python/solvespace_mcp.py` to the client as a local (stdio) server. For Claude Code:
+
+   ```sh
+   claude mcp add solvespace -- python3 /path/to/solvespace/python/solvespace_mcp.py
+   ```
+
+   Other clients usually have a configuration file like this:
+
+   ```json
+   {
+     "mcpServers": {
+       "solvespace": {
+         "command": "python3",
+         "args": ["/path/to/solvespace/python/solvespace_mcp.py"]
+       }
+     }
+   }
+   ```
+
+The client starts that server by itself. If several SolveSpace windows are open, then only the first
+one can be controlled. The client can open and save any file that you can, though it must ask
+explicitly to replace one when exporting or saving under a new name.
+
+To test this, run `python3 test/mcp_test.py build/bin/solvespace`; it needs Xvfb, and `xdotool` for
+one of the tests. To leave the feature out, build with `-DENABLE_MCP=OFF`.
+
 ## Contributing
 
 See the [guide for contributors](CONTRIBUTING.md) for the best way to file issues, contribute code,

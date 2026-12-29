@@ -5,6 +5,8 @@
 // Copyright 2008-2013 Jonathan Westhues.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "config.h"
+#include "mcp.h"
 #if defined(_OPENMP)
 #include <omp.h>
 #endif
@@ -129,6 +131,13 @@ void TextWindow::ScreenChangeAutomaticLineConstraints(int link, uint32_t v) {
 
 void TextWindow::ScreenChangeSaveSolid(int link, uint32_t v) {
     SS.saveSolid = !SS.saveSolid;
+}
+
+void TextWindow::ScreenChangeAllowMcp(int link, uint32_t v) {
+#if defined(HAVE_MCP)
+    SS.allowMcp = !SS.allowMcp;
+    Mcp::Update();
+#endif
 }
 
 void TextWindow::ScreenChangeShadedTriangles(int link, uint32_t v) {
@@ -372,6 +381,14 @@ void TextWindow::ShowConfiguration() {
     Printf(false, "  %Fd%f%Ll%s  save solid in files, for linking in older versions%E",
         &ScreenChangeSaveSolid,
         SS.saveSolid ? CHECK_TRUE : CHECK_FALSE);
+#if defined(HAVE_MCP)
+    Printf(false, "  %Fd%f%Ll%s  allow control by AI clients (MCP)%E",
+        &ScreenChangeAllowMcp,
+        SS.allowMcp ? CHECK_TRUE : CHECK_FALSE);
+    if(SS.allowMcp) {
+        Printf(false, "       %Ft%s%E", Mcp::StatusString().c_str());
+    }
+#endif
     Printf(false, "");
     Printf(false, "%Ft autosave interval (in minutes)%E");
     Printf(false, "%Ba   %d %Fl%Ll%f[change]%E",

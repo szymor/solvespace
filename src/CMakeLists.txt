@@ -12,6 +12,11 @@ if(NOT WIN32 OR APPLE)
     endif()
 endif()
 
+# Control by AI clients needs the hooks in platform/guigtk.cpp.
+if(ENABLE_GUI AND ENABLE_MCP AND NOT (WIN32 OR APPLE OR EMSCRIPTEN OR USE_QT_GUI OR USE_GTK4_GUI))
+    set(HAVE_MCP 1)
+endif()
+
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/config.h.in
                ${CMAKE_CURRENT_BINARY_DIR}/config.h)
 
@@ -112,6 +117,10 @@ if(ENABLE_GUI OR ENABLE_CLI)
 
     set(solvespace_core_gl_SOURCES
         solvespace.cpp)
+    if(HAVE_MCP)
+        list(APPEND solvespace_core_gl_SOURCES
+            mcp.cpp)
+    endif()
 
     add_library(solvespace-core STATIC
         polygon.h
@@ -275,6 +284,12 @@ if(ENABLE_GUI)
         PRIVATE
         solvespace-core
         ${OPENGL_LIBRARIES})
+
+    if(HAVE_MCP)
+        # For making images without disturbing the window
+        target_sources(solvespace PRIVATE
+            render/rendercairo.cpp)
+    endif()
 
     # OpenGL version
     if(OPENGL STREQUAL 3)

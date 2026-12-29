@@ -18,6 +18,7 @@ Solver:
 * Constraints that the solver could not satisfy are not deleted (regression in 3.2).
 
 Misc:
+* AI clients can control the GTK 3 version, if allowed in the configuration (see README).
 * Support for multiple faces for a single font in .ttc files.
 * Initialize the color picker to the current color instead of black.
 * Fix some file dialog issues.

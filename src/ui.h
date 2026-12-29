@@ -423,6 +423,10 @@ public:
     void ShowEditControl(int col, const std::string &str, int halfRow = -1);
     void ShowEditControlWithColorPicker(int col, RgbaColor rgb);
 
+    // The icons above the text, for controlling them other than by mouse.
+    static std::vector<std::string> IconTooltips();
+    static void ClickIcon(size_t index);
+
     void ClearSuper();
 
     void ShowHeader(bool withNav);
@@ -507,6 +511,7 @@ public:
     static void ScreenChangeImmediatelyEditDimension(int link, uint32_t v);
     static void ScreenChangeAutomaticLineConstraints(int link, uint32_t v);
     static void ScreenChangeSaveSolid(int link, uint32_t v);
+    static void ScreenChangeAllowMcp(int link, uint32_t v);
     static void ScreenChangePwlCurves(int link, uint32_t v);
     static void ScreenChangeCanvasSizeAuto(int link, uint32_t v);
     static void ScreenChangeCanvasSize(int link, uint32_t v);
@@ -588,6 +593,9 @@ public:
 
     Platform::KeyboardEvent AcceleratorForCommand(Command id);
     void ActivateCommand(Command id);
+    // All of the menu commands, under names made from their (untranslated)
+    // labels, like "save_as".
+    static std::vector<std::pair<std::string, Command>> NamedCommands();
 
     static void MenuView(Command id);
     static void MenuEdit(Command id);
@@ -779,6 +787,9 @@ public:
     hEntity SplitCubic(hEntity he, Vector pinter);
     void ReplacePointInConstraints(hEntity oldpt, hEntity newpt);
     void RemoveConstraintsForPointBeingDeleted(hEntity hpt);
+    bool CanRemoveSplinePoint(hEntity hpt);
+    void RemoveSplinePoint(hEntity hpt);
+    void AddSplinePoint(hRequest hr, Point2d near, Vector v);
     void FixConstraintsForRequestBeingDeleted(hRequest hr);
     void FixConstraintsForPointBeingDeleted(hEntity hpt);
     void EditConstraint(hConstraint constraint);

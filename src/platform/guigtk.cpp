@@ -29,6 +29,7 @@
 #include <gtkmm/window.h>
 
 #include "config.h"
+#include "mcp.h"
 #if defined(HAVE_GTK_FILECHOOSERNATIVE)
 #   include <gtkmm/filechoosernative.h>
 #endif
@@ -1576,8 +1577,15 @@ public:
 };
 
 MessageDialogRef CreateMessageDialog(WindowRef parentWindow) {
-    return std::make_shared<MessageDialogImplGtk>(
+#if defined(HAVE_MCP)
+    if(MessageDialogRef standIn = Mcp::InterceptMessageDialog()) return standIn;
+#endif
+    auto dialog = std::make_shared<MessageDialogImplGtk>(
                 std::static_pointer_cast<WindowImplGtk>(parentWindow)->TopLevel()->gtkWindow);
+#if defined(HAVE_MCP)
+    Mcp::NoteUserDialog(dialog);
+#endif
+    return dialog;
 }
 
 //-----------------------------------------------------------------------------
@@ -1771,15 +1779,29 @@ public:
 #endif
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
+#if defined(HAVE_MCP)
+    if(FileDialogRef standIn = Mcp::InterceptFileDialog(/*isSave=*/false)) return standIn;
+#endif
     Gtk::Window &gtkParent =
         std::static_pointer_cast<WindowImplGtk>(parentWindow)->TopLevel()->gtkWindow;
-    return std::make_shared<FILE_DIALOG_IMPL>(gtkParent, /*isSave=*/false);
+    auto dialog = std::make_shared<FILE_DIALOG_IMPL>(gtkParent, /*isSave=*/false);
+#if defined(HAVE_MCP)
+    Mcp::NoteUserDialog(dialog);
+#endif
+    return dialog;
 }
 
 FileDialogRef CreateSaveFileDialog(WindowRef parentWindow) {
+#if defined(HAVE_MCP)
+    if(FileDialogRef standIn = Mcp::InterceptFileDialog(/*isSave=*/true)) return standIn;
+#endif
     Gtk::Window &gtkParent =
         std::static_pointer_cast<WindowImplGtk>(parentWindow)->TopLevel()->gtkWindow;
-    return std::make_shared<FILE_DIALOG_IMPL>(gtkParent, /*isSave=*/true);
+    auto dialog = std::make_shared<FILE_DIALOG_IMPL>(gtkParent, /*isSave=*/true);
+#if defined(HAVE_MCP)
+    Mcp::NoteUserDialog(dialog);
+#endif
+    return dialog;
 }
 
 //-----------------------------------------------------------------------------

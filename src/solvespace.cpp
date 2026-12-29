@@ -6,6 +6,7 @@
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
 #include "config.h"
+#include "mcp.h"
 
 namespace SolveSpace {
 
@@ -133,6 +134,8 @@ void SolveSpaceUI::Init() {
     }
     // Autosave timer
     autosaveInterval = settings->ThawInt("AutosaveInterval", 5);
+    // Let an AI client control the program
+    allowMcp = settings->ThawBool("AllowMcp", false);
     // Locale
     std::string locale = settings->ThawString("Locale", "");
     if(!locale.empty()) {
@@ -175,6 +178,10 @@ void SolveSpaceUI::Init() {
 
         // Do this once the window is created.
         Request3DConnexionEventsForWindow(GW.window);
+
+#if defined(HAVE_MCP)
+        Mcp::Update();
+#endif
     }
 }
 
@@ -332,6 +339,8 @@ void SolveSpaceUI::Exit() {
     settings->FreezeBool("HighlightHoveredGroup", highlightHoveredGroup);
     // Autosave timer
     settings->FreezeInt("AutosaveInterval", autosaveInterval);
+    // Let an AI client control the program
+    settings->FreezeBool("AllowMcp", allowMcp);
 
     // And the default styles, colors and line widths and such.
     Style::FreezeDefaultStyles(settings);

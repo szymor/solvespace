@@ -598,6 +598,7 @@ public:
     bool     immediatelyEditDimension;
     bool     automaticLineConstraints;
     bool     saveSolid;
+    bool     allowMcp;
     bool     showToolbar;
     bool     highlightHoveredGroup;
     Platform::Path screenshotFile;

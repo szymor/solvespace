@@ -530,6 +530,77 @@ void GraphicsWindow::MouseMiddleOrRightDown(double x, double y) {
     orig.startedMoving = false;
 }
 
+bool GraphicsWindow::CanRemoveSplinePoint(hEntity hpt) {
+    if(!hpt.isFromRequest()) return false;
+    Request *r = SK.GetRequest(hpt.request());
+    int index = r->IndexOfPoint(hpt);
+    return (r->type == Request::Type::CUBIC && (index > 1 && index < r->extraPoints + 2)) ||
+           r->type == Request::Type::CUBIC_PERIODIC;
+}
+
+void GraphicsWindow::RemoveSplinePoint(hEntity hpt) {
+    Request *r = SK.GetRequest(hpt.request());
+    int index = r->IndexOfPoint(hpt);
+    ssassert(r->extraPoints != 0,
+             "Expected a bezier with interior control points");
+
+    SS.UndoRemember();
+    Entity *e = SK.GetEntity(r->h.entity(0));
+
+    // First, fix point-coincident constraints involving this point.
+    // Then, remove all other constraints, since they would otherwise
+    // jump to an adjacent one and mess up the bezier after generation.
+    FixConstraintsForPointBeingDeleted(e->point[index]);
+    RemoveConstraintsForPointBeingDeleted(e->point[index]);
+
+    for(int i = index; i < MAX_POINTS_IN_ENTITY - 1; i++) {
+        if(e->point[i + 1].v == 0) break;
+        Entity *p0 = SK.GetEntity(e->point[i]);
+        Entity *p1 = SK.GetEntity(e->point[i + 1]);
+        ReplacePointInConstraints(p1->h, p0->h);
+        p0->PointForceTo(p1->PointGetNum());
+    }
+    r->extraPoints--;
+    SS.MarkGroupDirtyByEntity(hpt);
+    ClearSelection();
+}
+
+// Add a point at v to a spline, next to whichever of its points is nearest
+// to near on the screen.
+void GraphicsWindow::AddSplinePoint(hRequest hr, Point2d near, Vector v) {
+    Request *r = SK.GetRequest(hr);
+    hEntity he = hr.entity(0);
+    int addAfterPoint = SK.GetEntity(he)->GetPositionOfPoint(GetCamera(), near);
+    ssassert(addAfterPoint != -1, "Expected a nearest bezier point to be located");
+    // Skip derivative point.
+    if(r->type == Request::Type::CUBIC) addAfterPoint++;
+
+    int pointCount = r->extraPoints +
+                     ((r->type == Request::Type::CUBIC_PERIODIC) ? 3 : 4);
+    if(pointCount >= MAX_POINTS_IN_ENTITY) {
+        Error(_("Cannot add spline point: maximum number of points reached."));
+        return;
+    }
+
+    SS.UndoRemember();
+    r->extraPoints++;
+    SS.MarkGroupDirtyByEntity(he);
+    SS.GenerateAll(SolveSpaceUI::Generate::REGEN);
+
+    Entity *e = SK.GetEntity(he);
+    for(int i = MAX_POINTS_IN_ENTITY; i > addAfterPoint + 1; i--) {
+        Entity *p0 = SK.entity.FindByIdNoOops(e->point[i]);
+        if(p0 == NULL) continue;
+        Entity *p1 = SK.GetEntity(e->point[i - 1]);
+        ReplacePointInConstraints(p1->h, p0->h);
+        p0->PointForceTo(p1->PointGetNum());
+    }
+    Entity *p = SK.GetEntity(e->point[addAfterPoint + 1]);
+    p->PointForceTo(v);
+    SS.MarkGroupDirtyByEntity(he);
+    ClearSelection();
+}
+
 void GraphicsWindow::MouseRightUp(double x, double y) {
     SS.extraLine.draw = false;
     Invalidate();
@@ -667,70 +738,16 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
         }
 
         if(gs.points == 1 && gs.point[0].isFromRequest()) {
-            Request *r = SK.GetRequest(gs.point[0].request());
-            int index = r->IndexOfPoint(gs.point[0]);
-            if((r->type == Request::Type::CUBIC && (index > 1 && index < r->extraPoints + 2)) ||
-                    r->type == Request::Type::CUBIC_PERIODIC) {
-                menu->AddItem(_("Remove Spline Point"), [this, r]() {
-                    int index = r->IndexOfPoint(gs.point[0]);
-                    ssassert(r->extraPoints != 0,
-                             "Expected a bezier with interior control points");
-
-                    SS.UndoRemember();
-                    Entity *e = SK.GetEntity(r->h.entity(0));
-
-                    // First, fix point-coincident constraints involving this point.
-                    // Then, remove all other constraints, since they would otherwise
-                    // jump to an adjacent one and mess up the bezier after generation.
-                    FixConstraintsForPointBeingDeleted(e->point[index]);
-                    RemoveConstraintsForPointBeingDeleted(e->point[index]);
-
-                    for(int i = index; i < MAX_POINTS_IN_ENTITY - 1; i++) {
-                        if(e->point[i + 1].v == 0) break;
-                        Entity *p0 = SK.GetEntity(e->point[i]);
-                        Entity *p1 = SK.GetEntity(e->point[i + 1]);
-                        ReplacePointInConstraints(p1->h, p0->h);
-                        p0->PointForceTo(p1->PointGetNum());
-                    }
-                    r->extraPoints--;
-                    SS.MarkGroupDirtyByEntity(gs.point[0]);
-                    ClearSelection();
-                });
+            if(CanRemoveSplinePoint(gs.point[0])) {
+                menu->AddItem(_("Remove Spline Point"),
+                    [this]() { RemoveSplinePoint(gs.point[0]); });
             }
         }
         if(gs.entities == 1 && gs.entity[0].isFromRequest()) {
             Request *r = SK.GetRequest(gs.entity[0].request());
             if(r->type == Request::Type::CUBIC || r->type == Request::Type::CUBIC_PERIODIC) {
-                Entity *e = SK.GetEntity(gs.entity[0]);
-                int addAfterPoint = e->GetPositionOfPoint(GetCamera(), Point2d::From(x, y));
-                ssassert(addAfterPoint != -1, "Expected a nearest bezier point to be located");
-                // Skip derivative point.
-                if(r->type == Request::Type::CUBIC) addAfterPoint++;
-                menu->AddItem(_("Add Spline Point"), [this, r, addAfterPoint, v]() {
-                    int pointCount = r->extraPoints +
-                                     ((r->type == Request::Type::CUBIC_PERIODIC) ? 3 : 4);
-                    if(pointCount >= MAX_POINTS_IN_ENTITY) {
-                        Error(_("Cannot add spline point: maximum number of points reached."));
-                        return;
-                    }
-
-                    SS.UndoRemember();
-                    r->extraPoints++;
-                    SS.MarkGroupDirtyByEntity(gs.entity[0]);
-                    SS.GenerateAll(SolveSpaceUI::Generate::REGEN);
-
-                    Entity *e = SK.GetEntity(r->h.entity(0));
-                    for(int i = MAX_POINTS_IN_ENTITY; i > addAfterPoint + 1; i--) {
-                        Entity *p0 = SK.entity.FindByIdNoOops(e->point[i]);
-                        if(p0 == NULL) continue;
-                        Entity *p1 = SK.GetEntity(e->point[i - 1]);
-                        ReplacePointInConstraints(p1->h, p0->h);
-                        p0->PointForceTo(p1->PointGetNum());
-                    }
-                    Entity *p = SK.GetEntity(e->point[addAfterPoint + 1]);
-                    p->PointForceTo(v);
-                    SS.MarkGroupDirtyByEntity(gs.entity[0]);
-                    ClearSelection();
+                menu->AddItem(_("Add Spline Point"), [this, r, x, y, v]() {
+                    AddSplinePoint(r->h, Point2d::From(x, y), v);
                 });
             }
         }

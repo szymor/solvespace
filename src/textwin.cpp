@@ -195,6 +195,24 @@ static Button *buttons[] = {
     &occludedLinesButton,
 };
 
+std::vector<std::string> TextWindow::IconTooltips() {
+    std::vector<std::string> tooltips;
+    for(Button *button : buttons) {
+        if(button != &spacerButton) tooltips.push_back(button->Tooltip());
+    }
+    return tooltips;
+}
+
+void TextWindow::ClickIcon(size_t index) {
+    for(Button *button : buttons) {
+        if(button == &spacerButton) continue;
+        if(index-- == 0) {
+            button->Click();
+            return;
+        }
+    }
+}
+
 /** Foreground color codes. */
 const TextWindow::Color TextWindow::fgColors[] = {
     { 'd', RGBi(255, 255, 255) },  // Default   : white

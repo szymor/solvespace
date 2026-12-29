@@ -16,4 +16,7 @@
 /* If we use GTK, can we use the native file chooser? */
 #cmakedefine HAVE_GTK_FILECHOOSERNATIVE
 
+/* Can an AI client control the user interface, over a local socket? */
+#cmakedefine HAVE_MCP
+
 #endif

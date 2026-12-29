@@ -210,6 +210,33 @@ void GraphicsWindow::ActivateCommand(Command cmd) {
     }
 }
 
+std::vector<std::pair<std::string, Command>> GraphicsWindow::NamedCommands() {
+    std::vector<std::pair<std::string, Command>> commands;
+    for(int i = 0; Menu[i].level >= 0; i++) {
+        switch(Menu[i].cmd) {
+            // These have no handler, just a place in the menu for a submenu.
+            case Command::NONE:
+            case Command::OPEN_RECENT:
+            case Command::GROUP_RECENT:
+            case Command::DOCK_TEXT_WND:
+            case Command::LOCALE:
+                continue;
+            default:
+                break;
+        }
+        std::string name;
+        for(const char *c = Menu[i].label; *c; c++) {
+            if(isalnum((unsigned char)*c)) {
+                name += (char)tolower((unsigned char)*c);
+            } else if((*c == ' ' || *c == '/') && !name.empty() && name.back() != '_') {
+                name += '_';
+            }
+        }
+        commands.emplace_back(name, Menu[i].cmd);
+    }
+    return commands;
+}
+
 Platform::KeyboardEvent GraphicsWindow::AcceleratorForCommand(Command cmd) {
     int rawAccel = 0;
     for(int i = 0; Menu[i].level >= 0; i++) {

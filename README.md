@@ -380,7 +380,11 @@ version 2 or later (`pip install "mcp>=2"`).
 
 The client starts that server by itself. If several SolveSpace windows are open, then only the first
 one can be controlled. The client can open and save any file that you can, though it must ask
-explicitly to replace one when exporting or saving under a new name.
+explicitly to replace one when exporting or saving under a new name. It can't discard unsaved
+changes.
+
+While a client works, the unsaved changes are backed up often: to the same file as for autosave, or
+in `~/.cache/solvespace` if the sketch has no file yet.
 
 To test this, run `python3 test/mcp_test.py build/bin/solvespace`; it needs Xvfb, and `xdotool` for
 one of the tests. To leave the feature out, build with `-DENABLE_MCP=OFF`.

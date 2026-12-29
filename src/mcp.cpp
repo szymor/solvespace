@@ -21,6 +21,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -112,6 +113,8 @@ struct Call {
 
 // Set only while a request is being handled
 static Call *current;
+
+bool HandlingRequest() { return current != NULL; }
 
 static bool Fail(const std::string &error) {
     current->errors.push_back(error);
@@ -542,6 +545,31 @@ static bool RemoveSplinePoint() {
     return true;
 }
 
+// Whether to go ahead with a command, if it would leave the current sketch.
+// Work can't be brought back once it is discarded, so only the user does that.
+static bool MayLeaveSketch(Command command) {
+    if(command != Command::NEW && command != Command::OPEN && command != Command::EXIT) {
+        return true;
+    }
+    if(SS.unsaved) {
+        return Fail("The sketch has unsaved changes. Use the command 'save' first; or, if "
+                    "they aren't wanted, ask the user to discard them, by choosing "
+                    "File -> New in SolveSpace.");
+    }
+    if(command == Command::OPEN && !current->Get("path").empty()) {
+        Platform::Path backup = Platform::Path::From(current->Get("path"))
+                                    .WithExtension(SolveSpaceUI::BACKUP_EXT);
+        std::string answer = current->Get("answer");
+        if(FileExists(backup) && answer != "yes" && answer != "no") {
+            return Fail("There is a backup of this file with changes that were never saved. "
+                        "Ask the user whether to open that instead, and repeat this with "
+                        "answer 'yes' for the backup; or 'no' for the file itself, which "
+                        "loses the backup once it is saved.");
+        }
+    }
+    return true;
+}
+
 static bool RunCommand(Object *reply) {
     static const std::string REMOVE_SPLINE_POINT = "remove_spline_point";
 
@@ -558,6 +586,7 @@ static bool RunCommand(Object *reply) {
 
     for(const auto &c : commands) {
         if(c.first != name) continue;
+        if(!MayLeaveSketch(c.second)) return false;
 
         SS.GW.ActivateCommand(c.second);
 
@@ -976,6 +1005,71 @@ static bool Panel(Object *reply) {
 }
 
 //-----------------------------------------------------------------------------
+// Backups, since a client is likelier than a user to try something that makes
+// the program crash. For a sketch that has a file, this is the same file as for
+// autosave, so the user is offered it when they next open the sketch.
+//-----------------------------------------------------------------------------
+
+// The backup of a sketch that has no file yet, if we made one
+static Platform::Path untitledBackup;
+
+static void RemoveUntitledBackup() {
+    if(untitledBackup.IsEmpty()) return;
+    RemoveFile(untitledBackup);
+    untitledBackup.Clear();
+}
+
+static bool ChooseUntitledBackup() {
+    std::string dir;
+    if(const char *cache = getenv("XDG_CACHE_HOME")) dir = cache;
+    if(dir.empty()) {
+        const char *home = getenv("HOME");
+        if(!home || !*home) return false;
+        dir = std::string(home) + "/.cache";
+    }
+    mkdir(dir.c_str(), 0700);
+    dir += "/solvespace";
+    mkdir(dir.c_str(), 0700);
+
+    char name[64];
+    time_t now = time(NULL);
+    strftime(name, sizeof(name), "/unsaved-%Y%m%d-%H%M%S", localtime(&now));
+    untitledBackup = Platform::Path::From(dir + name + ssprintf("-%d.slvs", (int)getpid()));
+    return true;
+}
+
+// Save the sketch as it is before a request, if there is anything to lose.
+static void Backup(Object *reply) {
+    static int64_t nextTime;
+
+    if(!SS.unsaved || !SS.saveFile.IsEmpty()) RemoveUntitledBackup();
+    if(!SS.unsaved) return;
+
+    Platform::Path path;
+    if(!SS.saveFile.IsEmpty()) {
+        path = SS.saveFile.WithExtension(SolveSpaceUI::BACKUP_EXT);
+    } else {
+        if(untitledBackup.IsEmpty() && !ChooseUntitledBackup()) return;
+        path = untitledBackup;
+    }
+
+    // Saving regenerates everything; so if that is slow, then do this less
+    // often, to spend no more than about a tenth of the time on it.
+    int64_t start = GetMilliseconds();
+    if(start >= nextTime || !FileExists(path)) {
+        // The request itself can go ahead even if this fails.
+        std::vector<std::string> errors = std::move(current->errors);
+        current->errors.clear();
+        if(!SS.SaveToFile(path)) {
+            current->messages.push_back("Couldn't save a backup.");
+        }
+        current->errors = std::move(errors);
+        nextTime = GetMilliseconds() + 10*(GetMilliseconds() - start);
+    }
+    reply->Add("backup", Quote(path.raw));
+}
+
+//-----------------------------------------------------------------------------
 // Handling a request
 //-----------------------------------------------------------------------------
 
@@ -1003,11 +1097,11 @@ static bool Dispatch(Object *reply) {
                     "typing a value or answering a dialog box. Try again when they are done.");
     }
 
-    // These would leave something for the user to finish.
-    bool editDimension = SS.immediatelyEditDimension;
-    int animationSpeed = SS.animationSpeed;
-    SS.immediatelyEditDimension = false;
-    SS.animationSpeed = 0;
+    // Don't bother if this only looks at something.
+    if(action != "select" && !(action == "panel" && !current->Has("click")) &&
+       !(action == "command" && !current->Has("name"))) {
+        Backup(reply);
+    }
 
     std::set<std::string> before = AllIds();
     bool okay;
@@ -1026,10 +1120,6 @@ static bool Dispatch(Object *reply) {
     }
     // Do now what would otherwise wait for a timer, so that we can report it.
     SS.Refresh();
-
-    // The panel can change these settings itself.
-    if(!SS.immediatelyEditDimension) SS.immediatelyEditDimension = editDimension;
-    if(SS.animationSpeed == 0) SS.animationSpeed = animationSpeed;
 
     if(action != "select") {
         std::vector<std::string> created, deleted, problems;
@@ -1191,6 +1281,13 @@ void Update() {
         close(listener);
         listener = -1;
     }
+}
+
+void Exiting() {
+    // By now the user has saved the sketch, or chosen not to.
+    RemoveUntitledBackup();
+    SS.allowMcp = false;
+    Update();
 }
 
 std::string StatusString() {

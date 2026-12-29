@@ -31,6 +31,7 @@ from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
 work = None
 start_program = None
+crash = None
 
 
 def fails(match, function, *args, **kwargs):
@@ -43,7 +44,9 @@ def fails(match, function, *args, **kwargs):
 
 
 def new():
-    ss.command("new", answer="no")
+    if ss.describe()["unsaved"]:
+        ss.command("save_as", path=os.path.join(work, "discarded.slvs"), overwrite=True)
+    ss.command("new")
 
 
 def created(reply, kind):
@@ -410,10 +413,105 @@ def click_line(label):
 
 
 def test_unsaved_changes():
+    """Only the user can discard changes."""
+    new()
+    other = os.path.join(work, "other.slvs")
+    ss.command("save_as", path=other)
     new()
     ss.add("point", [[1, 1]])
-    fails("save the changes", ss.command, "new")
-    assert len(entities("point")) > 1
+    for answer in (None, "yes", "no"):
+        for name in ("new", "exit", "open"):
+            fails("unsaved changes", ss.command, name, path=other, overwrite=True,
+                  answer=answer)
+    assert len(entities("point")) == 2
+
+
+def test_backup_of_file():
+    new()
+    path = os.path.join(work, "part.slvs")
+    ss.command("save_as", path=path)
+    ss.add("point", [[1, 1]])
+    assert not os.path.exists(path + "~")
+    ss.add("point", [[2, 2]])
+    assert ss.backup == path + "~" and os.path.exists(ss.backup)
+    crash()
+    fails("not reachable", ss.describe)
+    second = start_program()
+    try:
+        wait_for(reachable)
+        fails("There is a backup", ss.command, "open", path=path)
+        ss.command("open", path=path, answer="yes")
+        assert len(entities("point")) == 2  # with the origin
+        ss.command("save")
+        assert not os.path.exists(path + "~")
+        ss.command("open", path=path)
+        assert len(entities("point")) == 2
+    finally:
+        second.kill()
+        second.wait()
+
+
+def test_backup_of_untitled():
+    new()
+    ss.add("point", [[1, 1]])
+    ss.add("point", [[2, 2]])
+    first = ss.backup
+    assert first.startswith(os.path.join(work, "cache")) and os.path.exists(first)
+    new()  # saves it
+    ss.add("point", [[3, 3]])
+    assert not os.path.exists(first)
+    ss.add("point", [[4, 4]])
+    second_backup = ss.backup
+    crash()
+    second = start_program()
+    try:
+        wait_for(reachable)
+        ss.command("open", path=second_backup)
+        assert point_at(3, 3, 0)
+        ss.add("point", [[5, 5]])
+        ss.command("save")
+        ss.command("new")
+        ss.add("point", [[6, 6]])
+        ss.add("point", [[7, 7]])
+        assert os.path.exists(ss.backup)
+        ss.command("save_as", path=os.path.join(work, "last.slvs"))
+        try:
+            ss.command("exit")
+        except ToolError:
+            pass
+        assert second.wait(10) == 0
+        assert not os.path.exists(ss.backup) and not os.path.exists(ss.socket_path())
+    finally:
+        second.kill()
+        second.wait()
+
+
+def test_spline_with_fewest_points():
+    new()
+    ss.add("closed_spline", [[0, 0], [10, 0], [5, 8]])
+    ss.select([entities("closed_spline")[0]["points"][0]])
+    fails("Select one point", ss.command, "remove_spline_point")
+    ss.add("closed_spline", [[0, 20], [10, 20], [5, 28], [0, 28]])
+    ss.select([entities("closed_spline")[1]["points"][0]])
+    ss.command("remove_spline_point")
+    assert [len(e["points"]) for e in entities("closed_spline")] == [3, 3]
+
+
+def test_settings():
+    """The settings are shown as they are, and can be changed both ways."""
+    new()
+    ss.command("configuration")
+    label = "edit newly added dimensions"
+    assert "[x]  " + label in ss.panel()["panel"]
+    assert "[ ]  " + label in click_line(label)["panel"]
+    assert "[ ]  " + label in ss.panel()["panel"]
+    assert "[x]  " + label in click_line(label)["panel"]
+    shown = ss.panel()["panel"].splitlines()
+    line = next(i for i, l in enumerate(shown) if "animation speed" in l)
+    assert shown[line + 1].split()[0] != "0"
+    # Views change at once, whatever the speed.
+    ss.command("nearest_isometric_view")
+    assert abs(ss.describe()["view_up"][1] - 0.816) < 0.01
 
 
 def test_over_stdio():
@@ -444,7 +542,7 @@ async def over_stdio(env):
 
 
 def main():
-    global work, start_program
+    global work, start_program, crash
     executable = os.path.abspath(sys.argv[1])
     tests = {n[5:]: f for n, f in globals().items() if n.startswith("test_")}
     only = sys.argv[2:]
@@ -465,7 +563,8 @@ def main():
             json.dump({"AllowMcp": True}, f)
         os.environ.pop("WAYLAND_DISPLAY", None)
         env = dict(XDG_RUNTIME_DIR=work, GDK_BACKEND="x11",
-                   XDG_CONFIG_HOME=os.path.join(work, "config"), LIBGL_ALWAYS_SOFTWARE="1")
+                   XDG_CONFIG_HOME=os.path.join(work, "config"),
+                   XDG_CACHE_HOME=os.path.join(work, "cache"), LIBGL_ALWAYS_SOFTWARE="1")
 
         read, write = os.pipe()
         display = subprocess.Popen(["Xvfb", "-displayfd", str(write), "-screen", "0",
@@ -480,6 +579,12 @@ def main():
         def start_program():
             return subprocess.Popen([executable], stdout=log, stderr=log)
         program = start_program()
+        crashed = []
+
+        def crash():
+            crashed.append(True)
+            program.kill()
+            program.wait()
         failed = []
         try:
             deadline = time.time() + 20
@@ -497,7 +602,7 @@ def main():
                     traceback.print_exc()
                     failed.append(name)
                     print(f"  FAIL {name}: {e}")
-                if program.poll() is not None:
+                if program.poll() is not None and not crashed:
                     print(f"SolveSpace exited with {program.returncode} in {name}")
                     print(open(log_path).read()[-3000:])
                     failed.append(name)

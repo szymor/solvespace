@@ -8,6 +8,7 @@
 
 #include <string>
 
+#include "config.h"
 #include "platform/gui.h"
 
 namespace SolveSpace {
@@ -15,6 +16,15 @@ namespace Mcp {
 
 // Start or stop listening, to agree with SS.allowMcp.
 void Update();
+// The program is about to exit normally.
+void Exiting();
+// Whether a request is being handled; then don't do anything that the user
+// would have to finish, or that would take effect only later.
+#if defined(HAVE_MCP)
+bool HandlingRequest();
+#else
+inline bool HandlingRequest() { return false; }
+#endif
 // What to show in the configuration screen.
 std::string StatusString();
 

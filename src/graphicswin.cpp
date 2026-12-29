@@ -5,6 +5,7 @@
 // Copyright 2008-2013 Jonathan Westhues.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "mcp.h"
 
 namespace SolveSpace {
 
@@ -540,6 +541,16 @@ void GraphicsWindow::AnimateOntoWorkplane() {
 }
 
 void GraphicsWindow::AnimateOnto(Quaternion quatf, Vector offsetf) {
+    if(Mcp::HandlingRequest()) {
+        // The next request might depend on the view, so change it right now.
+        if(animateTimer) animateTimer->onTimeout = nullptr;
+        projRight = quatf.RotationU();
+        projUp    = quatf.RotationV();
+        offset    = offsetf;
+        Invalidate();
+        return;
+    }
+
     // Get our initial orientation and translation.
     Quaternion quat0 = Quaternion::From(projRight, projUp);
     Vector offset0 = offset;

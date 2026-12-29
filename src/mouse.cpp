@@ -535,7 +535,7 @@ bool GraphicsWindow::CanRemoveSplinePoint(hEntity hpt) {
     Request *r = SK.GetRequest(hpt.request());
     int index = r->IndexOfPoint(hpt);
     return (r->type == Request::Type::CUBIC && (index > 1 && index < r->extraPoints + 2)) ||
-           r->type == Request::Type::CUBIC_PERIODIC;
+           (r->type == Request::Type::CUBIC_PERIODIC && index >= 0 && r->extraPoints > 0);
 }
 
 void GraphicsWindow::RemoveSplinePoint(hEntity hpt) {

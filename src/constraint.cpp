@@ -5,6 +5,7 @@
 // Copyright 2008-2013 Jonathan Westhues.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "mcp.h"
 
 namespace SolveSpace {
 
@@ -1042,7 +1043,7 @@ void Constraint::MenuConstrain(Command id) {
 
         if((id == Command::DISTANCE_DIA || id == Command::ANGLE ||
             id == Command::RATIO || id == Command::DIFFERENCE) &&
-                SS.immediatelyEditDimension) {
+                SS.immediatelyEditDimension && !Mcp::HandlingRequest()) {
             SS.GW.EditConstraint(nc.h);
         }
     }

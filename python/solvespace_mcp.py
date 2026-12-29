@@ -50,6 +50,10 @@ def socket_path():
     return os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), "solvespace-mcp.sock")
 
 
+# Where SolveSpace last said that it saved a backup of the unsaved changes
+backup = None
+
+
 def escape(value):
     return value.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n")
 
@@ -57,6 +61,7 @@ def escape(value):
 def call(action, **args):
     """Send a request to SolveSpace, leaving out arguments that are None.
     Failures are ToolErrors, since the client sees the text of only those."""
+    global backup
     line = "\t".join([action] + [f"{k}={escape(str(v))}" for k, v in args.items()
                                  if v is not None]) + "\n"
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
@@ -71,9 +76,13 @@ def call(action, **args):
         while chunk := s.recv(65536):
             reply += chunk
     if not reply:
-        raise ToolError("SolveSpace closed the connection without a reply; "
-                           "it may have exited.")
+        error = "SolveSpace closed the connection without a reply; it has exited or crashed."
+        if backup:
+            error += (f" The unsaved changes, from shortly before this, are in {backup}. Tell "
+                      "the user, since they may want to rename or copy that file.")
+        raise ToolError(error)
     result = json.loads(reply)
+    backup = result.pop("backup", backup)
     if not result.pop("ok"):
         raise ToolError(json.dumps(result, ensure_ascii=False))
     return result
@@ -121,9 +130,10 @@ def command(name: str | None = None, path: str | None = None,
     path: absolute path, for commands that open, link, import, save or export
       a file. The extension determines the format.
     overwrite: allow replacing an existing file at that path.
-    answer: 'yes', 'no' or 'cancel', if the command asks something, like
-      whether to save changes first. Discard the user's work only if they
-      agreed to it."""
+    answer: 'yes', 'no' or 'cancel', if the command asks something.
+
+    'new', 'open' and 'exit' need the changes to be saved first; only the user
+    can discard them."""
     return call("command", name=name, path=path, overwrite=int(overwrite), answer=answer)
 
 

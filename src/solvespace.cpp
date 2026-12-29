@@ -345,6 +345,10 @@ void SolveSpaceUI::Exit() {
     // And the default styles, colors and line widths and such.
     Style::FreezeDefaultStyles(settings);
 
+#if defined(HAVE_MCP)
+    Mcp::Exiting();
+#endif
+
     Platform::ExitGui();
 }
 
